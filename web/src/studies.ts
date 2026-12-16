@@ -80,6 +80,87 @@ const OLD_STEPS: Record<Method, [string, string][]> = {
   ],
 };
 
+/** A change to a board, as the assistant makes them (checked by the server first). Points are named by id, or by
+ *  title (one added in the same changes has no id yet); `before` is a card id, or for points a point. */
+export type Arrangement =
+  | { op: "move_card"; card: string; to: string; before?: string }
+  | { op: "add_card"; to: string; kind: "verse" | "note" | "question"; ref?: string; text?: string; before?: string }
+  | { op: "remove_card"; card: string }
+  | { op: "add_point"; title: string; before?: string }
+  | { op: "rename_point"; point: string; title: string }
+  | { op: "move_point"; point: string; before?: string }
+  | { op: "remove_point"; point: string };
+
+const ARRANGED: Record<Arrangement["op"], [string, string]> = {
+  move_card: ["moved a card", "moved {n} cards"],
+  add_card: ["added a card", "added {n} cards"],
+  remove_card: ["removed a card", "removed {n} cards"],
+  add_point: ["added a point", "added {n} points"],
+  rename_point: ["renamed a point", "renamed {n} points"],
+  move_point: ["moved a point", "moved {n} points"],
+  remove_point: ["removed a point", "removed {n} points"],
+};
+
+/** The board after these changes, applied in order (one that no longer fits, as another device changed the study
+ *  meanwhile, is skipped), and what was done in words. */
+export function arrange(s: Study, ops: Arrangement[], now = new Date().toISOString()): { study: Study; done: string } {
+  const points = s.points.map((p) => ({ ...p, cards: [...p.cards] }));
+  const point = (name?: string) => {
+    const key = name?.trim().toLowerCase();
+    return points.find((p) => p.id === name) ?? points.find((p) => p.title.toLowerCase() === key);
+  };
+  const at = (list: { id: string }[], before?: string) => {
+    const i = before ? list.findIndex((x) => x.id === before) : -1;
+    return i < 0 ? list.length : i;
+  };
+  const count = new Map<Arrangement["op"], number>();
+  for (const o of ops) {
+    let ok = false;
+    if (o.op === "move_card" || o.op === "remove_card") {
+      const src = points.find((p) => p.cards.some((c) => c.id === o.card));
+      const dst = o.op === "move_card" ? point(o.to) : undefined;
+      const before = o.op === "move_card" ? o.before : undefined;
+      if (src && (o.op === "remove_card" || dst)) {
+        const card = src.cards.find((c) => c.id === o.card)!;
+        src.cards = src.cards.filter((c) => c.id !== o.card);
+        if (dst) dst.cards.splice(at(dst.cards, before), 0, card);
+        ok = true;
+      }
+    } else if (o.op === "add_card") {
+      const dst = point(o.to);
+      if (dst && (o.ref || o.text?.trim())) {
+        dst.cards.splice(at(dst.cards, o.before), 0, { id: newId(), kind: o.kind, ...(o.kind === "verse" ? { ref: o.ref } : { text: o.text }), added: now });
+        ok = true;
+      }
+    } else if (o.op === "add_point") {
+      if (o.title.trim() && !point(o.title)) {
+        const before = o.before ? point(o.before) : undefined;
+        points.splice(before ? points.indexOf(before) : points.length, 0, { id: newId(), title: o.title.trim(), note: "", cards: [] });
+        ok = true;
+      }
+    } else {
+      const p = point(o.point);
+      if (p && o.op === "rename_point" && o.title.trim()) {
+        p.title = o.title.trim();
+        ok = true;
+      } else if (p && o.op === "move_point") {
+        const before = o.before ? point(o.before) : undefined;
+        if (before !== p) {
+          points.splice(points.indexOf(p), 1);
+          points.splice(before ? points.indexOf(before) : points.length, 0, p);
+          ok = true;
+        }
+      } else if (p && o.op === "remove_point" && !p.cards.length) {
+        points.splice(points.indexOf(p), 1);
+        ok = true;
+      }
+    }
+    if (ok) count.set(o.op, (count.get(o.op) ?? 0) + 1);
+  }
+  const done = [...count.entries()].map(([op, n]) => (n === 1 ? ARRANGED[op][0] : ARRANGED[op][1].replace("{n}", String(n)))).join(", ");
+  return { study: { ...s, points, step: Math.min(s.step, points.length) }, done };
+}
+
 export const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
 /** An old study as a board: each step a point holding what was written, the help kept, and (last) the questions. */
@@ -173,6 +254,17 @@ export const studies = {
     const next = { ...state };
     delete next[id];
     commit(next);
+  },
+
+  /** The assistant's changes to a board; what was done, in words ("" if nothing could be). */
+  arrange(id: string, ops: Arrangement[]): string {
+    let said = "";
+    change(id, (s) => {
+      const { study, done } = arrange(s, ops);
+      said = done;
+      return done ? { points: study.points, step: study.step } : null;
+    });
+    return said;
   },
 
   // ---- points

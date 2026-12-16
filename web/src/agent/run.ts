@@ -6,6 +6,7 @@ import type { AiConfig } from "./providers";
 import { pins as pinStore } from "../pins";
 import { jewishOn, readerState } from "./reader";
 import type { TourStop } from "../tour";
+import type { Arrangement } from "../studies";
 
 const pinIds = () => pinStore.get().pinned;
 
@@ -17,7 +18,7 @@ export type AgentEvent =
   | { type: "map"; ref?: string; person?: string; event?: string; places?: string[]; title?: string }
   | { type: "pins"; action: "add" | "remove" | "save_set"; places: string[]; name?: string }
   | { type: "note"; action: "add" | "replace" | "remove" | "highlight"; osis: string; text: string; highlight: string | null }
-  | { type: "study"; id: string; questions?: string[]; step?: string; help?: string }
+  | { type: "study"; id: string; questions?: string[]; step?: string; help?: string; changes?: Arrangement[] }
   | { type: "highlights"; osis: string[]; highlight: string | null }
   | { type: "tour"; title: string; steps: TourStop[] }
   | { type: "error"; message: string }

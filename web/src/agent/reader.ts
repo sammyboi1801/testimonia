@@ -2,7 +2,7 @@
 // each step) and their reading plan progress. It travels with each question, like the notes.
 
 import { isoDate } from "../readingApi";
-import { studies, type Study } from "../studies";
+import { studies, type Arrangement, type Study } from "../studies";
 import { TEMPLATES, cardLine, stepOf } from "../studyMethods";
 
 export interface ReaderState {
@@ -29,7 +29,7 @@ interface StudyBrief {
   at: string;
   finished: boolean;
   updated: string;
-  steps: { id: string; title: string; prompt: string; answer: string; help: string }[];
+  steps: { id: string; title: string; prompt: string; answer: string; help: string; cards: { id: string; kind: string; text: string }[] }[];
   questions: string[];
 }
 
@@ -43,22 +43,16 @@ function brief(s: Study): StudyBrief {
     at: s.view === "walk" ? (s.points[s.step]?.title ?? "Review") : "the board",
     finished: !!s.finished,
     updated: s.updated,
-    steps: s.points.map((p) => {
-      const mine = p.cards.filter((c) => c.by !== "assistant" && c.kind !== "question");
-      const gathered = mine.map((c) => `- ${c.kind}: ${cardLine(c, (ref) => ref) /* OSIS ids: what the assistant's tools take */.slice(0, 400)}`).join("\n");
-      return {
-        id: p.id,
-        title: p.title,
-        prompt: stepOf(s, p)?.prompt ?? "",
-        answer: [p.note?.trim(), gathered && `Gathered here:\n${gathered}`].filter(Boolean).join("\n\n"),
-        help: p.cards
-          .filter((c) => c.by === "assistant")
-          .map((c) => c.text ?? "")
-          .join("\n\n")
-          .slice(0, 3000),
-      };
-    }),
-    questions: s.points.flatMap((p) => p.cards.filter((c) => c.kind === "question" && c.text).map((c) => c.text!)),
+    steps: s.points.map((p) => ({
+      id: p.id,
+      title: p.title,
+      prompt: stepOf(s, p)?.prompt ?? "",
+      answer: p.note?.trim() ?? "",
+      help: "",
+      // every card with its id, so the assistant can move it; references as OSIS ids (what its tools take)
+      cards: p.cards.map((c) => ({ id: c.id, kind: c.by === "assistant" ? "your earlier note" : c.kind, text: cardLine(c, (ref) => ref).slice(0, 400) })),
+    })),
+    questions: [], // they are cards under the points now, with the rest
   };
 }
 
@@ -75,9 +69,13 @@ export function readerState(): ReaderState {
 }
 
 /** A change the assistant made to a study, applied here (studies live in this browser). */
-export function applyStudyChange(e: { id: string; questions?: string[]; step?: string; help?: string }): string | null {
+export function applyStudyChange(e: { id: string; questions?: string[]; step?: string; help?: string; changes?: Arrangement[] }): string | null {
   const s = studies.get(e.id);
   if (!s?.points.length) return null;
+  if (e.changes?.length) {
+    const done = studies.arrange(s.id, e.changes);
+    return done ? `rearranged ${s.label}: ${done}` : null;
+  }
   // the point named, else the one with that guided step, else the one being walked through, else the last
   const point = s.points.find((p) => p.id === e.step) ?? s.points.find((p) => p.step === e.step) ?? s.points[Math.min(s.step, s.points.length - 1)]!;
   if (e.questions?.length) {

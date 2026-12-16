@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { options } from "./components/StudyBoard";
 import type { TopicDetail } from "./readingApi";
-import { studies, upgrade } from "./studies";
+import { arrange, studies, upgrade } from "./studies";
 import { allQuestions, newPoints, studyText } from "./studyMethods";
 import { earlyOnVerses, plant, seedTopic } from "./studySeed";
 
@@ -70,6 +70,27 @@ describe("a board", () => {
     studies.removeCard(s.id, b!.id, gal.id);
     expect(refs()[1]).toEqual([]);
     studies.remove(s.id);
+  });
+});
+
+describe("the assistant rearranging a board", () => {
+  it("applies the changes in order: a new point found by its title, cards moved and added, points moved", () => {
+    const s = upgrade({ id: "a", ref: "Rom.8", label: "Romans 8", method: "deep", step: 0, answers: {}, help: {}, questions: ["Why Abba?"], created: "", updated: "" } as never);
+    const q = s.points[3]!.cards[0]!.id;
+    const { study, done } = arrange(s, [
+      { op: "add_point", title: "Sonship", before: "observe" },
+      { op: "move_card", card: q, to: "sonship" },
+      { op: "add_card", to: "Sonship", kind: "verse", ref: "Gal.4.6", before: q },
+      { op: "rename_point", point: "apply", title: "Living as sons" },
+      { op: "move_point", point: "read" },
+      { op: "remove_point", point: "understand" },
+      { op: "remove_point", point: "Sonship" }, // not empty: left alone
+      { op: "move_card", card: "gone", to: "read" }, // no such card: skipped
+    ]);
+    expect(study.points.map((p) => p.title)).toEqual(["Sonship", "Observe", "Living as sons", "Read"]);
+    expect(study.points[0]!.cards.map((c) => c.ref ?? c.text)).toEqual(["Gal.4.6", "Why Abba?"]);
+    expect(done).toBe("added a point, moved a card, added a card, renamed a point, moved a point, removed a point");
+    expect(s.points.map((p) => p.title)).toEqual(["Read", "Observe", "Understand", "Apply"]); // the study itself is untouched
   });
 });
 

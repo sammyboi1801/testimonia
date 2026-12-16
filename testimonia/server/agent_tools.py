@@ -12,6 +12,7 @@ import html
 import json
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Callable
 from contextvars import ContextVar
 from types import SimpleNamespace
@@ -484,20 +485,43 @@ TOOLS: list[dict[str, Any]] = [
     {
         "name": "study",
         "description": (
-            "The reader's own Bible studies (kept in their browser): a passage taken in steps, with what they wrote "
-            "at each step, the assistant's help they kept, and questions for a group. 'list' shows the studies; "
-            "'read' gives one in full (by `study`: its id or its passage, else the one worked on last). 'add_questions' "
-            "adds `questions` to its group questions; 'keep' saves `text` as kept help at a `step` (a step id from "
-            "'read'). Change a study only when the reader asks."
+            "The reader's own Bible studies (kept in their browser): a board of points (a passage's steps, a topic's "
+            "or a question's themes), each with what they wrote and the cards gathered under it (verses, words, "
+            "early-church quotations, notes, questions). 'list' shows the studies; 'read' gives one in full with its "
+            "point and card ids (by `study`: its id, passage or title, else the one worked on last). 'add_questions' "
+            "adds `questions` under a `step` (a point id; else the current point); 'keep' saves `text` as a note "
+            "from you under a `step`. 'arrange' rearranges the board with `changes`, applied in order: move_card "
+            "(card, to, before?), add_card (to, kind verse|note|question, text: the reference or the words, "
+            "before?), remove_card (card), add_point (title, before?), rename_point (point, title), move_point "
+            "(point, before?), remove_point (point; only once empty). Points are named by id or title (a point added "
+            "earlier in the same changes by its title); `before` is a card id, or for points a point, else the end. "
+            "Read the study first. Change a study only when the reader asks."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["list", "read", "add_questions", "keep"]},
-                "study": {"type": "string", "description": "A study's id or passage, e.g. 'John 3'"},
+                "action": {"type": "string", "enum": ["list", "read", "add_questions", "keep", "arrange"]},
+                "study": {"type": "string", "description": "A study's id, passage or title, e.g. 'John 3'"},
                 "questions": {"type": "array", "items": {"type": "string"}},
-                "step": {"type": "string", "description": "For keep: the step id, e.g. 'observe'"},
-                "text": {"type": "string", "description": "For keep: the help to save (markdown)"},
+                "step": {"type": "string", "description": "For keep and add_questions: the point id, e.g. 'observe'"},
+                "text": {"type": "string", "description": "For keep: the note to save (markdown)"},
+                "changes": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "op": {"type": "string"},
+                            "card": {"type": "string"},
+                            "point": {"type": "string"},
+                            "to": {"type": "string"},
+                            "before": {"type": "string"},
+                            "title": {"type": "string"},
+                            "kind": {"type": "string"},
+                            "text": {"type": "string"},
+                        },
+                        "required": ["op"],
+                    },
+                },
             },
             "required": ["action"],
             "additionalProperties": False,
@@ -1800,6 +1824,7 @@ def study_tool(
     questions: list[str] | None = None,
     step: str | None = None,
     text: str | None = None,
+    changes: list[dict[str, str]] | None = None,
 ) -> str:
     rows = _studies()
     if action == "list":
@@ -1822,28 +1847,169 @@ def study_tool(
             f"Now at: {'finished' if s.get('finished') else s.get('at') or '?'}",
         ]
         for st in s.get("steps") or []:
-            out.append(f"\n## {st.get('title')} (step id: {st.get('id')})\nPrompt: {st.get('prompt')}")
-            out.append(f"Their answer: {st.get('answer') or '(not written yet)'}")
-            if st.get("help"):
+            out.append(f"\n## {st.get('title')} (point id: {st.get('id')})")
+            if st.get("prompt"):
+                out.append(f"Prompt: {st['prompt']}")
+            out.append(f"Their thoughts: {st.get('answer') or '(not written yet)'}")
+            cards = [c for c in st.get("cards") or [] if isinstance(c, dict)]
+            for c in cards:
+                out.append(f"- [card {c.get('id')}] {c.get('kind')}: {str(c.get('text') or '')[:400]}")
+            if st.get("help") and not cards:  # an older browser sends the kept help on its own
                 out.append(f"Help they kept: {str(st['help'])[:1500]}")
         if s.get("questions"):
             out.append("\n## Their questions for a group\n" + "\n".join(f"- {q}" for q in s["questions"]))
         return "\n".join(out)
+    ids = [str(st.get("id")) for st in s.get("steps") or []]
+    if action == "arrange":
+        ops = _arrange(store, s, changes or [])
+        if isinstance(ops, str):
+            return f"Error: {ops}"
+        ACTION.set({"type": "study", "id": s["id"], "changes": ops})
+        done = Counter(o["op"] for o in ops)
+        said = ", ".join(f"{n} × {op.replace('_', ' ')}" for op, n in done.items())
+        return f"Rearranged the study of {s.get('label')}: {said} (it updates in their browser)."
+    if step is not None and step not in ids:
+        return f"Error: step must be one of {', '.join(ids)}."
     if action == "add_questions":
         qs = [q.strip()[:400] for q in questions or [] if q.strip()][:12]
         if not qs:
             return "Error: give the questions to add."
-        ACTION.set({"type": "study", "id": s["id"], "questions": qs})
+        ACTION.set({"type": "study", "id": s["id"], "questions": qs, **({"step": step} if step else {})})
         return f"Added {len(qs)} questions to the study of {s.get('label')} (it updates in their browser)."
     # keep
-    ids = [st.get("id") for st in s.get("steps") or []]
-    if step not in ids:
-        return f"Error: step must be one of {', '.join(str(i) for i in ids)}."
+    if step is None:
+        return f"Error: step must be one of {', '.join(ids)}."
     kept = (text or "").strip()
     if not kept:
         return "Error: give the text to keep."
     ACTION.set({"type": "study", "id": s["id"], "step": step, "help": kept[:6000]})
     return f"Kept that in the {step} step of the study of {s.get('label')} (it updates in their browser)."
+
+
+ARRANGE_OPS = {"move_card", "add_card", "remove_card", "add_point", "rename_point", "move_point", "remove_point"}
+MAX_CHANGES = 40
+
+
+def _arrange(store: Store, s: dict[str, Any], changes: list[dict[str, str]]) -> list[dict[str, str]] | str:
+    """Check the changes against the study as they would apply, one after another, and put them in the form the
+    browser applies (points by id where they have one, a new point by its title; verses as OSIS). An error names
+    what is wrong, so the model can correct it."""
+    if not changes:
+        return "give the changes to make"
+    if len(changes) > MAX_CHANGES:
+        return f"at most {MAX_CHANGES} changes at once"
+    points: list[dict[str, Any]] = [
+        {
+            "id": str(st.get("id")),
+            "title": str(st.get("title") or ""),
+            "cards": [str(c.get("id")) for c in st.get("cards") or [] if isinstance(c, dict)],
+        }
+        for st in s.get("steps") or []
+    ]
+
+    def point(name: str | None) -> dict[str, Any] | None:
+        if not name:
+            return None
+        key = name.strip().lower()
+        return next((p for p in points if p["id"] == name), None) or next(
+            (p for p in points if p["title"].lower() == key), None
+        )
+
+    def ref(p: dict[str, Any]) -> str:
+        return str(p["id"] or p["title"])  # a point added in these changes has no id yet: the browser finds it by title
+
+    def holder(card: str) -> dict[str, Any] | None:
+        return next((p for p in points if card in p["cards"]), None)
+
+    def names() -> str:
+        return ", ".join(f"{p['title']!r}" for p in points)
+
+    out: list[dict[str, str]] = []
+    for i, c in enumerate(changes, 1):
+        op = c.get("op", "")
+        at = f"change {i} ({op or 'no op'})"
+        if op not in ARRANGE_OPS:
+            return f"{at}: op must be one of {', '.join(sorted(ARRANGE_OPS))}"
+        if op in ("move_card", "remove_card"):
+            src = holder(c.get("card", ""))
+            if src is None:
+                return f"{at}: no card {c.get('card')!r}; use the card ids from 'read'"
+            if op == "remove_card":
+                src["cards"].remove(c["card"])
+                out.append({"op": op, "card": c["card"]})
+                continue
+            dst = point(c.get("to"))
+            if dst is None:
+                return f"{at}: no point {c.get('to')!r}; the points are {names()}"
+            before = c.get("before")
+            if before and before not in dst["cards"]:
+                return f"{at}: card {before!r} is not under {dst['title']!r}"
+            src["cards"].remove(c["card"])
+            dst["cards"].insert(dst["cards"].index(before) if before else len(dst["cards"]), c["card"])
+            out.append({"op": op, "card": c["card"], "to": ref(dst), **({"before": before} if before else {})})
+        elif op == "add_card":
+            dst = point(c.get("to"))
+            if dst is None:
+                return f"{at}: no point {c.get('to')!r}; the points are {names()}"
+            kind = c.get("kind", "")
+            words = (c.get("text") or "").strip()
+            if kind not in ("verse", "note", "question") or not words:
+                return f"{at}: give kind (verse, note or question) and text"
+            card: dict[str, str] = {"op": op, "to": ref(dst), "kind": kind}
+            if kind == "verse":
+                refs = parse_refs(words)
+                if not refs:
+                    return f"{at}: {words!r} is not a Bible reference"
+                lo, hi = refs[0].start, refs[0].end
+                hi = (
+                    store.scalar("SELECT max(vkey) FROM verse WHERE vkey BETWEEN ? AND ?", (lo, hi)) or hi
+                )  # 'Ps 23': to its last verse
+                a, b = api._osis(lo), api._osis(hi)
+                card["ref"] = a if a == b else f"{a}-{b}"
+            else:
+                card["text"] = words[:2000]
+            if c.get("before"):
+                if c["before"] not in dst["cards"]:
+                    return f"{at}: card {c['before']!r} is not under {dst['title']!r}"
+                card["before"] = c["before"]
+            dst["cards"].append(f"new{i}")
+            out.append(card)
+        elif op == "add_point":
+            title = (c.get("title") or c.get("point") or "").strip()[:120]
+            if not title:
+                return f"{at}: give the new point's title"
+            if point(title):
+                return f"{at}: there is already a point {title!r}"
+            anchor = point(c.get("before")) if c.get("before") else None
+            if c.get("before") and anchor is None:
+                return f"{at}: no point {c.get('before')!r}; the points are {names()}"
+            points.insert(points.index(anchor) if anchor else len(points), {"id": "", "title": title, "cards": []})
+            out.append({"op": op, "title": title, **({"before": ref(anchor)} if anchor else {})})
+        else:  # rename_point, move_point, remove_point
+            p = point(c.get("point"))
+            if p is None:
+                return f"{at}: no point {c.get('point')!r}; the points are {names()}"
+            if op == "rename_point":
+                title = (c.get("title") or "").strip()[:120]
+                if not title:
+                    return f"{at}: give the new title"
+                out.append({"op": op, "point": ref(p), "title": title})
+                p["title"] = title
+            elif op == "move_point":
+                anchor = point(c.get("before")) if c.get("before") else None
+                if c.get("before") and anchor is None:
+                    return f"{at}: no point {c.get('before')!r}; the points are {names()}"
+                if anchor is p:
+                    return f"{at}: a point cannot go before itself"
+                points.remove(p)
+                points.insert(points.index(anchor) if anchor else len(points), p)
+                out.append({"op": op, "point": ref(p), **({"before": ref(anchor)} if anchor else {})})
+            else:
+                if p["cards"]:
+                    return f"{at}: {p['title']!r} still holds {len(p['cards'])} cards; move or remove them first"
+                points.remove(p)
+                out.append({"op": op, "point": ref(p)})
+    return out
 
 
 def _plan_day(start: str, today: str, days: int) -> int:

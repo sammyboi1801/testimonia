@@ -404,7 +404,7 @@ def test_study_tool_reads_and_changes_the_readers_study(store):
     assert "John 1:1–18" in text
     assert "/study/s1" in text
     text, _ = agent_tools.run(store, "study", {"action": "read", "study": "John 1:14"})
-    assert "Their answer: The Word was God" in text
+    assert "Their thoughts: The Word was God" in text
     assert "Who is the Word?" in text
     text, _ = agent_tools.run(store, "study", {"action": "add_questions", "questions": ["Why light?"]})
     assert "Added 1 questions" in text
@@ -413,6 +413,76 @@ def test_study_tool_reads_and_changes_the_readers_study(store):
     assert text.startswith("Error")
     agent_tools.READER.set({})
     assert "no Bible studies" in agent_tools.run(store, "study", {"action": "list"})[0]
+
+
+def test_study_tool_rearranges_a_board(store):
+    board = {
+        "id": "b1",
+        "label": "Adoption",
+        "method": "Topic",
+        "at": "the board",
+        "finished": False,
+        "updated": "2026-12-15T10:00:00Z",
+        "steps": [
+            {
+                "id": "p1",
+                "title": "Key passages",
+                "prompt": "",
+                "answer": "",
+                "help": "",
+                "cards": [{"id": "c1", "kind": "verse", "text": "Rom.8.15"}],
+            },
+            {"id": "p2", "title": "Living it out", "prompt": "", "answer": "", "help": "", "cards": []},
+        ],
+        "questions": [],
+    }
+    agent_tools.READER.set({"studies": [board]})
+    text, _ = agent_tools.run(store, "study", {"action": "read", "study": "Adoption"})
+    assert "(point id: p1)" in text
+    assert "[card c1] verse: Rom.8.15" in text
+    changes = [
+        {"op": "add_point", "title": "Abba, Father", "before": "Living it out"},
+        {"op": "move_card", "card": "c1", "to": "Abba, Father"},
+        {"op": "add_card", "to": "abba, father", "kind": "verse", "text": "Galatians 4:6", "before": "c1"},
+        {"op": "add_card", "to": "p2", "kind": "verse", "text": "John 1"},
+        {"op": "rename_point", "point": "p2", "title": "Living as sons"},
+    ]
+    text, err = agent_tools.run(store, "study", {"action": "arrange", "study": "b1", "changes": changes})
+    assert not err
+    assert text.startswith("Rearranged the study of Adoption"), text
+    assert agent_tools.ACTION.get() == {
+        "type": "study",
+        "id": "b1",
+        "changes": [
+            {"op": "add_point", "title": "Abba, Father", "before": "p2"},
+            {"op": "move_card", "card": "c1", "to": "Abba, Father"},  # a new point: found by its title in the browser
+            {"op": "add_card", "to": "Abba, Father", "kind": "verse", "ref": "Gal.4.6", "before": "c1"},
+            {
+                "op": "add_card",
+                "to": "p2",
+                "kind": "verse",
+                "ref": "John.1.1-John.1.18",
+            },  # a chapter: to its last verse
+            {"op": "rename_point", "point": "p2", "title": "Living as sons"},
+        ],
+    }
+    # mistakes are named, so the model can put them right; nothing is sent
+    agent_tools.ACTION.set(None)
+    for bad, says in [
+        ({"op": "move_card", "card": "nope", "to": "p2"}, "no card 'nope'"),
+        ({"op": "move_card", "card": "c1", "to": "Elsewhere"}, "the points are 'Key passages', 'Living it out'"),
+        ({"op": "remove_point", "point": "p1"}, "still holds 1 cards"),
+        ({"op": "add_card", "to": "p1", "kind": "verse", "text": "not a verse"}, "not a Bible reference"),
+        ({"op": "shuffle"}, "op must be one of"),
+    ]:
+        text, _ = agent_tools.run(store, "study", {"action": "arrange", "study": "b1", "changes": [bad]})
+        assert text.startswith("Error"), text
+        assert says in text, text
+    assert agent_tools.ACTION.get() is None
+    assert agent_tools.validate(
+        "study", {"action": "arrange", "changes": [{"op": "move_point", "point": 3}]}
+    )  # fields are text
+    agent_tools.READER.set({})
 
 
 def test_reading_plan_tool(store):
