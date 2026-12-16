@@ -13,7 +13,7 @@ import { useQuery } from "@tanstack/react-query";
 import { chapterQuery, useMeta } from "../api";
 import { useBackClose } from "../backClose";
 import { useSettings } from "../settings";
-import { linkRefs } from "./VersePeek";
+import { linkRefs, tidyVerseHref } from "./VersePeek";
 
 type Books = { osis: string; name: string }[];
 
@@ -182,7 +182,7 @@ function convert(node: Node, key: string): ReactNode {
   const tag = el.tagName.toLowerCase();
   const kids = () => [...el.childNodes].map((c, i) => convert(c, `${key}.${i}`));
   if (tag === "a") {
-    const href = el.getAttribute("href") ?? "";
+    const href = tidyVerseHref(el.getAttribute("href") ?? "");
     return href ? (
       <Chip key={key} href={href} title={el.getAttribute("title") ?? undefined}>
         {kids()}
@@ -231,7 +231,7 @@ function soleVerseLink(el: Element): { href: string; label: string } | null {
   const meaningful = [...el.childNodes].filter((c) => c.nodeType === Node.ELEMENT_NODE || (c.textContent ?? "").trim());
   if (meaningful.length !== 1 || meaningful[0]!.nodeName !== "A") return null;
   const a = meaningful[0] as Element;
-  const href = a.getAttribute("href") ?? "";
+  const href = tidyVerseHref(a.getAttribute("href") ?? "");
   return linkKind(href) === "verse" && verseOf(href) ? { href, label: a.textContent ?? "" } : null;
 }
 

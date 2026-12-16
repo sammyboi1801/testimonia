@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { linkRefs, markQuote, refCovers } from "./VersePeek";
+import { linkRefs, markQuote, refCovers, tidyVerseHref } from "./VersePeek";
 
 const BOOKS = [
   { osis: "John", name: "John" },
@@ -23,6 +23,25 @@ describe("linkRefs", () => {
   });
   it("ignores names that are not Bible books", () => {
     expect(linkRefs("1 Clement 5:2 and Against Heresies 3:3", BOOKS)).toBe("1 Clement 5:2 and Against Heresies 3:3");
+  });
+});
+
+describe("tidyVerseHref", () => {
+  const RANGE = "/read/Rom/8?v=Rom.8.15&to=17";
+  it("puts a range written into the verse where the reader takes it", () => {
+    expect(tidyVerseHref("/read/Rom/8?v=Rom.8.15-17")).toBe(RANGE);
+    expect(tidyVerseHref("/read/Rom/8?v=Rom.8.15-Rom.8.17")).toBe(RANGE);
+    expect(tidyVerseHref("/read/Rom/8?v=Rom.8.15–8.17")).toBe(RANGE);
+    expect(tidyVerseHref("/read/Rom/8/15-17")).toBe(RANGE);
+    expect(tidyVerseHref("/read/Rom/8?v=Rom.8.15&to=Rom.8.17")).toBe(RANGE);
+  });
+  it("keeps a good link, and a range into the next chapter shows its first verse", () => {
+    expect(tidyVerseHref(RANGE)).toBe(RANGE);
+    expect(tidyVerseHref("/read/1Cor/13?v=1Cor.13.4&w=agape")).toBe("/read/1Cor/13?v=1Cor.13.4&w=agape");
+    expect(tidyVerseHref("/read/Rom/8?v=Rom.8.38-Rom.9.2")).toBe("/read/Rom/8?v=Rom.8.38");
+  });
+  it("leaves other links alone", () => {
+    for (const h of ["/read/John/3", "/library/clement/5", "https://example.org/read/x", "/atlas?place=corinth"]) expect(tidyVerseHref(h)).toBe(h);
   });
 });
 

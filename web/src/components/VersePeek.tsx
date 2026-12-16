@@ -200,8 +200,28 @@ function WorkPeek({ target, onClose }: { target: PeekTarget; onClose: () => void
 
 const FALLBACK = ["web", "kjva", "bsb"];
 
+/** Verse links as answers sometimes write them ("?v=Rom.8.15-17", "?v=Rom.8.15-Rom.8.17", "/read/Rom/8/15-17") put in
+ *  the form the reader takes: "/read/Rom/8?v=Rom.8.15&to=17". Any other link comes back as it was. */
+export function tidyVerseHref(href: string): string {
+  const m = href.match(/^\/read\/([^/?#]+)\/(\d+)(?:\/(\d+)(?:\s*[-–]\s*(\d+))?)?\/?(?:\?([^#]*))?(#.*)?$/);
+  if (!m) return href;
+  const [, book, ch, pathV, pathTo, query = "", hash = ""] = m;
+  const p = new URLSearchParams(query);
+  let v = p.get("v") ?? (pathV ? `${book}.${ch}.${pathV}` : null);
+  let to = p.get("to") ?? pathTo ?? null;
+  const r = v?.match(/^([1-4]?[A-Za-z]+)\.(\d+)\.(\d+)(?:\s*[-–]\s*(?:[1-4]?[A-Za-z]+\.)?(?:(\d+)\.)?(\d+))?$/);
+  if (!v || !r) return href;
+  v = `${r[1]}.${r[2]}.${r[3]}`;
+  if (r[5] && (!r[4] || r[4] === r[2])) to ??= r[5]; // a range into the next chapter shows its first verse
+  to = to?.match(/(\d+)$/)?.[1] ?? null; // "to=Rom.8.17" → "17"
+  p.set("v", v);
+  if (to && Number(to) > Number(r[3])) p.set("to", to);
+  else p.delete("to");
+  return `/read/${book}/${ch}?${p.toString()}${hash}`;
+}
+
 function parse(href: string): { book: string; chapter: number; from: number | null; to: number | null } | null {
-  const u = new URL(href, window.location.origin);
+  const u = new URL(tidyVerseHref(href), window.location.origin);
   const m = u.pathname.match(/^\/read\/([^/]+)\/(\d+)/);
   if (!m) return null;
   const v = u.searchParams.get("v")?.split(".")[2];
