@@ -22,6 +22,7 @@ import { UnderRulers } from "./UnderRulers";
 import { WordStudy } from "./WordStudy";
 import { JewishReaders } from "./Online";
 import { covers, sortedStudies, useStudies } from "../studies";
+import { AddToStudy } from "./AddToStudy";
 
 export type Tab = PanelTab;
 // five tabs, the most used first; the church fathers live in Commentary ("Early church"), so there is one home for
@@ -117,6 +118,7 @@ function Panel({ g, books, tab, word, onTab, onWord, onCloseWord, onClose }: Pro
         </div>
         {g.heading?.title && <div className="sub">{g.heading.title}</div>}
         <VerseText g={g} />
+        <AddToStudy className="ph-add" card={() => ({ kind: "verse", ref: g.verse.osis })} />
       </header>
       <VerseNote osis={g.verse.osis} label={osisLabel(g.verse.osis, books)} />
 

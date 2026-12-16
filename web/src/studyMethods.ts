@@ -1,5 +1,6 @@
-// The two ways to study a passage, their steps, and what the assistant is asked at each one.
-import type { Method, Study } from "./studies";
+// The ways to start a study (its template: the points it begins with), the guided steps of a passage study, and
+// what the assistant is asked at each one.
+import { newId, type Card, type Method, type Point, type Study, type Template } from "./studies";
 
 export interface AiAction {
   id: string;
@@ -97,8 +98,8 @@ export const METHODS: Record<Method, { name: string; time: string; blurb: string
             id: "missed",
             label: "What am I missing?",
             ask: (s) =>
-              s.answers.observe?.trim()
-                ? `${style(130)}\nHere are my observations on ${s.label}:\n"""${s.answers.observe.trim()}"""\nPoint out up to 3 things in the text itself I have not noticed yet: repeated words, contrasts, commands, promises, questions, who speaks to whom. Say which verse. Observations only, no interpretation yet.`
+              answerAt(s, "observe")
+                ? `${style(130)}\nHere are my observations on ${s.label}:\n"""${answerAt(s, "observe")}"""\nPoint out up to 3 things in the text itself I have not noticed yet: repeated words, contrasts, commands, promises, questions, who speaks to whom. Say which verse. Observations only, no interpretation yet.`
                 : `${style(130)}\nI am about to read ${s.label} closely. Give me 4 specific things to look for in it, each with its verse. Tell me where to look, not what it means.`,
           },
         ],
@@ -151,6 +152,71 @@ export const METHODS: Record<Method, { name: string; time: string; blurb: string
   },
 };
 
+export interface TemplateDef {
+  name: string;
+  time?: string;
+  blurb: string;
+  from: "passage" | "topic" | "question";
+  points: { title: string; step?: string }[];
+}
+
+export const TEMPLATES: Record<Template, TemplateDef> = {
+  devotional: { ...guided("devotional"), from: "passage" },
+  deep: { ...guided("deep"), from: "passage" },
+  board: {
+    name: "Free board",
+    blurb: "Your own points, with verses, words and the early church gathered under them.",
+    from: "passage",
+    points: [{ title: "What I see" }, { title: "Questions I have" }, { title: "Connections" }, { title: "Living it out" }],
+  },
+  topical: {
+    name: "Topic",
+    blurb: "Key passages from both Testaments and the early church, gathered to start you off.",
+    from: "topic",
+    points: [{ title: "What it means" }, { title: "Key passages" }, { title: "In the Old Testament" }, { title: "In the New Testament" }, { title: "The early church" }, { title: "Living it out" }],
+  },
+  question: {
+    name: "Question",
+    blurb: "Gather what the texts say, where they are less clear, and how the early church answered.",
+    from: "question",
+    points: [{ title: "What the Bible says" }, { title: "Where it is less clear" }, { title: "How the early church answered" }, { title: "My answer" }],
+  },
+};
+
+function guided(m: Method): Omit<TemplateDef, "from"> {
+  const d = METHODS[m];
+  return { name: d.name, time: d.time, blurb: d.blurb, points: d.steps.map((s) => ({ title: s.title, step: s.id })) };
+}
+
+/** A template's points, empty, ready for a new study. */
+export function newPoints(t: Template): Point[] {
+  return TEMPLATES[t].points.map((p) => ({ id: p.step ?? newId(), title: p.title, step: p.step, note: "", cards: [] }));
+}
+
+/** The guided step behind a point, if it has one. */
+export function stepOf(s: Study, p: Point): StepDef | undefined {
+  if (!p.step || (s.template !== "devotional" && s.template !== "deep")) return undefined;
+  return METHODS[s.template].steps.find((x) => x.id === p.step);
+}
+
+/** One card in a line of plain text (for copying, the assistant, the review). */
+export function cardLine(c: Card, verseLabel: (ref: string) => string): string {
+  switch (c.kind) {
+    case "verse":
+      return c.ref ? verseLabel(c.ref) : "";
+    case "word":
+      return `${c.title ?? c.ref}${c.ref ? ` (${c.ref})` : ""}${c.text ? `: ${c.text}` : ""}`;
+    case "quote":
+      return `“${(c.text ?? "").trim()}”${c.title ? ` (${c.title})` : ""}`;
+    case "question":
+      return `Question: ${c.text ?? ""}`;
+    case "note":
+      return `${c.by === "assistant" ? "From the assistant: " : ""}${c.text ?? ""}`;
+    default:
+      return c.title ?? c.ref ?? "";
+  }
+}
+
 /** How the assistant should answer in a study: short, plain, grounded. */
 function style(words: number): string {
   return `I am doing a personal Bible study in Testimonia. Answer in plain, warm, everyday English for someone who is not a scholar, in under ${words} words. Refer to verses by number (v. 5) or reference. Use the library tools when the passage, its original words or early Christian writers help; never invent a quotation. Do not preach.`;
@@ -160,18 +226,25 @@ function scene(s: Study): string {
   return `${style(130)}\nSet the scene for ${s.label}${s.title ? ` (${s.title})` : ""}: who wrote it and to whom, where and when, and what happens just before it. Four short bullet points.`;
 }
 
+/** What the reader wrote at a step. */
+export function answerAt(s: Study, step: string): string {
+  return s.points.find((p) => p.step === step)?.note?.trim() ?? "";
+}
+
 function mine(s: Study, step: string, label: string): string {
-  const t = s.answers[step]?.trim();
+  const t = answerAt(s, step);
   return t ? `\n${label}: """${t.slice(0, 1500)}"""` : "";
 }
 
 /** The final look over the whole study. */
-export function reviewQuestion(s: Study): string {
-  const steps = METHODS[s.method].steps;
-  const body = steps
-    .map((st) => (s.answers[st.id]?.trim() ? `${st.title}: ${s.answers[st.id]!.trim().slice(0, 1500)}` : ""))
+export function reviewQuestion(s: Study, verseLabel: (ref: string) => string): string {
+  const body = s.points
+    .map((p) => {
+      const lines = [p.note?.trim().slice(0, 1500), ...p.cards.filter((c) => c.by !== "assistant").map((c) => `- ${cardLine(c, verseLabel).slice(0, 300)}`)].filter(Boolean);
+      return lines.length ? `${p.title}:\n${lines.join("\n")}` : "";
+    })
     .filter(Boolean)
-    .join("\n");
+    .join("\n\n");
   return `${style(190)}\nHere is my study of ${s.label}:\n"""\n${body}\n"""\nLook over it kindly, like a good small-group leader: say what I saw well, point to anything in the text I may have missed or read too quickly (with verses), and leave me with one question to keep thinking about.`;
 }
 
@@ -264,20 +337,50 @@ export function keyWords(words: { osis: string; words: OrigWord[] }[], limit = 6
     .map(([id, e]) => ({ id, ...e }));
 }
 
-/** The whole study as plain text (copy, share). */
-export function studyText(s: Study, verseLabel: (osis: string) => string): string {
-  const m = METHODS[s.method];
-  const lines = [`${s.label}${s.title ? `: ${s.title}` : ""}`, `${m.name} study`, ""];
-  for (const st of m.steps) {
-    const a = s.answers[st.id]?.trim();
-    const h = s.help[st.id]?.trim();
-    if (st.id === "carry" && s.carry) lines.push(`${st.title}: ${verseLabel(s.carry)}`);
-    if (!a && !h) continue;
-    lines.push(`## ${st.title}`, st.prompt);
-    if (a) lines.push(a);
-    if (h) lines.push("", h);
+const SITE = "https://testimonia.web.app";
+
+/** A card's reference as a link to it on the site, for a Markdown file read elsewhere. */
+function cardLink(c: Card): string | null {
+  if (!c.ref) return null;
+  if (c.kind === "verse") {
+    const [a = "", b = a] = c.ref.split("-");
+    const [book, ch] = a.split(".");
+    const [bb, bc, bv] = b.split(".");
+    return `${SITE}/read/${book}/${ch}?v=${a}${a !== b && bb === book && bc === ch ? `&to=${bv}` : ""}`;
+  }
+  if (c.kind === "quote") return c.ref.startsWith("/") ? `${SITE}${c.ref}` : null;
+  if (c.kind === "word") return null;
+  return `${SITE}/${c.kind}/${encodeURIComponent(c.ref)}`;
+}
+
+/** The whole study as text: plain (copy, share) or Markdown (a file to keep, with links back to the site). */
+export function studyText(s: Study, verseLabel: (ref: string) => string, format: "plain" | "markdown" = "plain"): string {
+  const md = format === "markdown";
+  const lines = md
+    ? [`# ${s.label}`, ...(s.title ? [`*${s.title}*`] : []), "", `${TEMPLATES[s.template].name} study · Testimonia`, ""]
+    : [`${s.label}${s.title ? `: ${s.title}` : ""}`, `${TEMPLATES[s.template].name} study`, ""];
+  const line = (c: Card) => {
+    if (!md) return c.kind === "note" && c.text?.includes("\n") ? `\n${cardLine(c, verseLabel)}\n` : `- ${cardLine(c, verseLabel)}`;
+    const link = cardLink(c);
+    if (c.kind === "quote") return `\n> ${(c.text ?? "").trim().replace(/\n+/g, "\n> ")}\n>\n> ${link ? `[${c.title ?? "Source"}](${link})` : (c.title ?? "")}\n`;
+    if (c.kind === "note") return `\n${c.by === "assistant" ? "*From the assistant:*\n\n" : ""}${(c.text ?? "").trim()}\n`;
+    const text = cardLine(c, verseLabel);
+    return link ? `- [${text}](${link})` : `- ${text}`;
+  };
+  for (const p of s.points) {
+    const note = p.note?.trim();
+    const carry = p.step === "carry" && s.carry;
+    if (!note && !p.cards.length && !carry) continue;
+    lines.push(`## ${p.title}`);
+    if (carry) lines.push(verseLabel(s.carry!));
+    if (note) lines.push(note, ...(md ? [""] : []));
+    for (const c of p.cards) lines.push(line(c));
     lines.push("");
   }
-  if (s.questions.length) lines.push("## Questions for a group", ...s.questions.map((q, i) => `${i + 1}. ${q}`));
-  return lines.join("\n").trim();
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n").trim() + (md ? "\n" : "");
+}
+
+/** Every question written into the study, in order (for a group handout). */
+export function allQuestions(s: Study): string[] {
+  return s.points.flatMap((p) => p.cards.filter((c) => c.kind === "question" && c.text?.trim()).map((c) => c.text!.trim()));
 }

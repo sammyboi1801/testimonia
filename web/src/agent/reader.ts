@@ -3,7 +3,7 @@
 
 import { isoDate } from "../readingApi";
 import { studies, type Study } from "../studies";
-import { METHODS } from "../studyMethods";
+import { TEMPLATES, cardLine, stepOf } from "../studyMethods";
 
 export interface ReaderState {
   studies: StudyBrief[];
@@ -33,18 +33,32 @@ interface StudyBrief {
   questions: string[];
 }
 
+/** A study for the assistant: its points ("steps", by id) with what the reader wrote and gathered under each. */
 function brief(s: Study): StudyBrief {
-  const steps = METHODS[s.method].steps;
   return {
     id: s.id,
     label: s.label,
     title: s.title,
-    method: METHODS[s.method].name,
-    at: steps[s.step]?.title ?? "Review",
+    method: TEMPLATES[s.template].name,
+    at: s.view === "walk" ? (s.points[s.step]?.title ?? "Review") : "the board",
     finished: !!s.finished,
     updated: s.updated,
-    steps: steps.map((st) => ({ id: st.id, title: st.title, prompt: st.prompt, answer: s.answers[st.id] ?? "", help: s.help[st.id] ?? "" })),
-    questions: s.questions,
+    steps: s.points.map((p) => {
+      const mine = p.cards.filter((c) => c.by !== "assistant" && c.kind !== "question");
+      const gathered = mine.map((c) => `- ${c.kind}: ${cardLine(c, (ref) => ref) /* OSIS ids: what the assistant's tools take */.slice(0, 400)}`).join("\n");
+      return {
+        id: p.id,
+        title: p.title,
+        prompt: stepOf(s, p)?.prompt ?? "",
+        answer: [p.note?.trim(), gathered && `Gathered here:\n${gathered}`].filter(Boolean).join("\n\n"),
+        help: p.cards
+          .filter((c) => c.by === "assistant")
+          .map((c) => c.text ?? "")
+          .join("\n\n")
+          .slice(0, 3000),
+      };
+    }),
+    questions: s.points.flatMap((p) => p.cards.filter((c) => c.kind === "question" && c.text).map((c) => c.text!)),
   };
 }
 
@@ -63,14 +77,18 @@ export function readerState(): ReaderState {
 /** A change the assistant made to a study, applied here (studies live in this browser). */
 export function applyStudyChange(e: { id: string; questions?: string[]; step?: string; help?: string }): string | null {
   const s = studies.get(e.id);
-  if (!s) return null;
+  if (!s?.points.length) return null;
+  // the point named, else the one with that guided step, else the one being walked through, else the last
+  const point = s.points.find((p) => p.id === e.step) ?? s.points.find((p) => p.step === e.step) ?? s.points[Math.min(s.step, s.points.length - 1)]!;
   if (e.questions?.length) {
-    studies.update(s.id, { questions: [...s.questions, ...e.questions.filter((q) => !s.questions.includes(q))] });
-    return `added ${e.questions.length} questions to ${s.label}`;
+    const have = new Set(point.cards.filter((c) => c.kind === "question").map((c) => c.text));
+    const fresh = e.questions.filter((q) => !have.has(q));
+    for (const q of fresh) studies.addCard(s.id, point.id, { kind: "question", text: q });
+    return `added ${fresh.length} questions to ${s.label} (${point.title})`;
   }
-  if (e.step && e.help) {
-    studies.update(s.id, { help: { ...s.help, [e.step]: s.help[e.step] ? `${s.help[e.step]}\n\n${e.help}` : e.help } });
-    return `kept help in ${s.label}`;
+  if (e.help) {
+    studies.addCard(s.id, point.id, { kind: "note", text: e.help, by: "assistant" });
+    return `kept it under ${point.title} in ${s.label}`;
   }
   return null;
 }

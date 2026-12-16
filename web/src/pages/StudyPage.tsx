@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useQueries } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { chapterQuery, getJson, useMeta } from "../api";
@@ -6,41 +6,48 @@ import { askOnce, useAssistantState } from "../agent/ask";
 import { PRESETS, loadConfig } from "../agent/providers";
 import { Answer } from "../components/Chat";
 import { openAsk } from "../components/AskDrawer";
-import { Peek, peekable, type PeekTarget } from "../components/VersePeek";
 import { PassageReader } from "../components/Reader";
+import { BoardDnd, Board, Grip, MiniMenu, NoteBox, PointCards, StillCard, VerseActions, usePeek, useRefLabel, type NewCard } from "../components/StudyBoard";
+import { toast } from "../components/Toast";
 import { useVerseSheet } from "../components/VerseSheet";
 import { VerseCard, type CardVerse } from "../components/VerseCard";
 import type { VerseEntities } from "../geoApi";
 import { formatYear, osisLabel, verseUrl } from "../lib";
 import { useNotes, type Note } from "../notes";
+import { preferredTranslation, topicUrl, useTopic } from "../readingApi";
 import { useSettings } from "../settings";
-import { studies, useStudy, type Study } from "../studies";
+import { setActiveStudy, studies, useStudy, type Point, type Study } from "../studies";
 import { usePassage, type PassageGuide } from "../studyApi";
 import { copyText, passageUrl } from "../studyLib";
-import { METHODS, keyWords, listItems, repeatedWords, reviewQuestion, studyText, type AiAction, type StepDef } from "../studyMethods";
+import { TEMPLATES, allQuestions, keyWords, listItems, repeatedWords, reviewQuestion, stepOf, studyText, type AiAction, type StepDef } from "../studyMethods";
 
 const SIGNIFICANT = new Set(["meaning", "omission", "ketiv-qere"]);
 
-/** Open a verse, or a word, in the verse panel over the study (the reader's own panel). */
-const VerseActions = createContext<{ onSelect: (osis: string) => void; onWord: (strong: string, osis?: string) => void }>({ onSelect: () => {}, onWord: () => {} });
+/** Walking through: what the library beside a step adds goes under that step's point. */
+const AddHere = createContext<(c: NewCard) => void>(() => {});
 
-/** A Bible study, one step at a time, with the passage beside it. */
+/** A Bible study: its board of points, or walked through a point at a time, with the passage or topic beside it. */
 export function StudyPage() {
   const { id = "" } = useParams();
   const study = useStudy(id);
   const meta = useMeta();
   const { settings } = useSettings();
+  const navigate = useNavigate();
+  const refLabel = useRefLabel();
   const english = (meta.data?.editions ?? []).filter((e) => e.language === "eng").map((e) => e.id);
   const edition = settings.editions.find((e) => english.includes(e)) ?? "bsb";
   const guide = usePassage(study?.ref ?? "", edition);
   const [spot, setSpot] = useState<string | null>(null); // a word lit up in the passage
-  const [textOpen, setTextOpen] = useState(false); // phones: the passage folds away after the first step
+  const [asideOpen, setAsideOpen] = useState(false); // phones: the passage or topic folds away
   const verse = useVerseSheet(); // tap a verse or a word: the reader's verse panel opens over the study
   const allEditions = meta.data?.editions ?? [];
+  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
-    if (study) document.title = `${study.label} · Bible study | Testimonia`;
-  }, [study]);
+    if (!study) return;
+    document.title = `${study.label} · Bible study | Testimonia`;
+    setActiveStudy(study.id); // "Add to study" elsewhere offers this one first
+  }, [study?.id, study?.label]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     setSpot(null);
   }, [study?.step]);
@@ -53,18 +60,25 @@ export function StudyPage() {
         </div>
       </div>
     );
-  const m = METHODS[study.method];
-  const steps = m.steps;
-  const at = Math.min(study.step, steps.length); // steps.length: the finished page
+  const t = TEMPLATES[study.template];
+  const view = study.view ?? "board";
+  const points = study.points;
+  const at = Math.min(study.step, points.length); // points.length: the review
   const go = (i: number) => {
     studies.update(study.id, { step: i });
     // the page scrolls inside .page, not the window
     document.querySelector(".st-page")?.scrollTo({ top: 0, behavior: "smooth" });
   };
   const g = guide.data;
+  const walking = view === "walk";
+  const carrying = walking && study.template === "devotional" && points[at]?.step === "carry"; // choosing the verse to take along
   // phones: the passage shows on the first step and when choosing a verse from it; elsewhere it folds
-  const textShown = at === 0 || steps[at]?.id === "carry" || textOpen;
-  const carrying = study.method === "devotional" && steps[at]?.id === "carry"; // choosing the verse to take along
+  const asideShown = asideOpen || (walking && (at === 0 || carrying));
+  const print = () => {
+    document.body.classList.add("printing-study");
+    window.addEventListener("afterprint", () => document.body.classList.remove("printing-study"), { once: true });
+    window.print();
+  };
 
   return (
     <div className="page st-page">
@@ -72,56 +86,222 @@ export function StudyPage() {
         <div className="st-eyebrow">
           <Link to="/notes#studies">Studies</Link>
           <span aria-hidden>·</span>
-          <span>{m.name}</span>
+          <span>{t.name}</span>
         </div>
         <h1>{study.label}</h1>
         {study.title && <p className="st-sub">{study.title}</p>}
-        <ol className="st-steps" aria-label="Steps">
-          {steps.map((s, i) => (
-            <li key={s.id} className={`${i === at ? "on" : ""}${study.done.includes(s.id) ? " done" : ""}`}>
-              <button onClick={() => go(i)} aria-current={i === at ? "step" : undefined}>
-                <span className="st-dot">{study.done.includes(s.id) ? "✓" : i + 1}</span>
-                <span className="st-step-name">{s.title}</span>
+        <div className="st-bar">
+          <div className="st-views" role="tablist" aria-label="View">
+            <button role="tab" aria-selected={!walking} className={!walking ? "on" : ""} onClick={() => studies.update(study.id, { view: "board" })}>
+              Board
+            </button>
+            <button role="tab" aria-selected={walking} className={walking ? "on" : ""} onClick={() => studies.update(study.id, { view: "walk" })}>
+              Walk through
+            </button>
+          </div>
+          <MiniMenu label="More for this study" className="st-more">
+            {(close) => (
+              <>
+                <button
+                  role="menuitem"
+                  onClick={() =>
+                    void copyText(studyText(study, refLabel)).then((ok) => {
+                      close();
+                      setCopied(ok);
+                      if (ok) toast("Copied the study as text");
+                      window.setTimeout(() => setCopied(false), 1600);
+                    })
+                  }
+                >
+                  {copied ? "✓ Copied" : "Copy as text"}
+                </button>
+                <button role="menuitem" onClick={() => (close(), download(`${study.label}.md`, studyText(study, refLabel, "markdown")))}>
+                  Download (Markdown)
+                </button>
+                <button role="menuitem" onClick={() => (close(), print())}>
+                  Print or save as PDF
+                </button>
+                <button
+                  role="menuitem"
+                  className="danger"
+                  onClick={() => {
+                    close();
+                    if (!window.confirm(`Delete your study of ${study.label}?`)) return;
+                    studies.remove(study.id);
+                    navigate("/notes#studies");
+                  }}
+                >
+                  Delete study
+                </button>
+              </>
+            )}
+          </MiniMenu>
+        </div>
+        {walking && (
+          <ol className="st-steps" aria-label="Steps">
+            {points.map((p, i) => {
+              const filled = !!(p.note?.trim() || p.cards.length);
+              return (
+                <li key={p.id} className={`${i === at ? "on" : ""}${filled ? " done" : ""}`}>
+                  <button onClick={() => go(i)} aria-current={i === at ? "step" : undefined}>
+                    <span className="st-dot">{filled ? "✓" : i + 1}</span>
+                    <span className="st-step-name">{p.title || "Untitled"}</span>
+                  </button>
+                </li>
+              );
+            })}
+            <li className={at === points.length ? "on" : ""}>
+              <button onClick={() => go(points.length)} aria-current={at === points.length ? "step" : undefined}>
+                <span className="st-dot">★</span>
+                <span className="st-step-name">Review</span>
               </button>
             </li>
-          ))}
-          <li className={at === steps.length ? "on" : ""}>
-            <button onClick={() => go(steps.length)} aria-current={at === steps.length ? "step" : undefined}>
-              <span className="st-dot">★</span>
-              <span className="st-step-name">Review</span>
-            </button>
-          </li>
-        </ol>
+          </ol>
+        )}
       </header>
 
-      <div className="st-layout">
-        <aside className={`st-text${textShown ? " open" : ""}`}>
-          <button className="st-text-toggle" onClick={() => setTextOpen(!textOpen)} aria-expanded={textShown}>
-            {g?.edition.abbrev ?? "Passage"} · {study.label}
-            <span aria-hidden>{textShown ? "▴" : "▾"}</span>
-          </button>
-          {carrying || !g || !allEditions.length ? (
-            <PassageText g={g} loading={guide.isLoading} error={guide.error ? String(guide.error) : null} spot={spot} carry={carrying ? study : null} />
-          ) : (
-            <>
-              <p className="st-tap">Tap a verse to study it, or a Greek or Hebrew word for its meaning.</p>
-              <PassageReader osis={g.range.start} endOsis={g.range.end} editions={allEditions} selected={verse.selected} onSelect={verse.onSelect} onWord={verse.onWord} spot={spot} />
-            </>
-          )}
-        </aside>
-
-        <main className="st-main">
-          <VerseActions.Provider value={verse}>
-            {at < steps.length ? (
-              <StepView key={steps[at]!.id} study={study} step={steps[at]!} index={at} total={steps.length} g={g} spot={spot} onSpot={setSpot} go={go} />
-            ) : (
-              <Finished study={study} g={g} />
+      <BoardDnd study={study.id}>
+        <VerseActions.Provider value={verse}>
+          <div className={`st-layout${study.ref || study.topic ? "" : " solo"}${walking ? "" : " boarding"}`}>
+            {study.ref && (
+              <aside className={`st-text${asideShown ? " open" : ""}`}>
+                <button className="st-text-toggle" onClick={() => setAsideOpen(!asideShown)} aria-expanded={asideShown}>
+                  {g?.edition.abbrev ?? "Passage"} · {study.label}
+                  <span aria-hidden>{asideShown ? "▴" : "▾"}</span>
+                </button>
+                {carrying || !g || !allEditions.length ? (
+                  <PassageText g={g} loading={guide.isLoading} error={guide.error ? String(guide.error) : null} spot={spot} carry={carrying ? study : null} />
+                ) : (
+                  <>
+                    <p className="st-tap">Tap a verse to study it or add it to your board, or a Greek or Hebrew word for its meaning.</p>
+                    <PassageReader osis={g.range.start} endOsis={g.range.end} editions={allEditions} selected={verse.selected} onSelect={verse.onSelect} onWord={verse.onWord} spot={spot} />
+                  </>
+                )}
+              </aside>
             )}
-          </VerseActions.Provider>
-        </main>
-      </div>
+            {study.topic && !study.ref && (
+              <aside className={`st-text st-sources${asideShown ? " open" : ""}`}>
+                <TopicSources study={study} open={asideShown} onToggle={() => setAsideOpen(!asideShown)} />
+              </aside>
+            )}
+
+            <main className="st-main">
+              {!walking ? (
+                <Board study={study} />
+              ) : at < points.length ? (
+                <WalkStep key={points[at]!.id} study={study} point={points[at]!} index={at} total={points.length} g={g} spot={spot} onSpot={setSpot} go={go} />
+              ) : (
+                <Finished study={study} g={g} print={print} />
+              )}
+            </main>
+          </div>
+        </VerseActions.Provider>
+      </BoardDnd>
       {verse.sheet}
+      <Handout study={study} g={g} />
     </div>
+  );
+}
+
+/** Save text as a file: the browser's own download. */
+function download(name: string, text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/markdown;charset=utf-8" }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: name.replace(/[\\/:*?"<>|]+/g, "-") });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ----------------------------------------------------------------------------- beside a topic study
+
+/** The topic's verses and early writers, to drag onto the board or add under a point. */
+function TopicSources({ study, open, onToggle }: { study: Study; open: boolean; onToggle: () => void }) {
+  const { settings } = useSettings();
+  const ed = preferredTranslation(settings.editions);
+  const topic = useTopic(study.topic ?? "", ed, null);
+  const refLabel = useRefLabel();
+  const verse = useContext(VerseActions);
+  const [limit, setLimit] = useState(30);
+  const d = topic.data;
+  const early = (d?.fathers ?? []).filter((f) => f.sample?.snippet && f.sample.edition_id && f.sample.section_ord).slice(0, 8);
+  return (
+    <>
+      <button className="st-text-toggle" onClick={onToggle} aria-expanded={open}>
+        {d ? `${d.topic.name} · ${d.total} verses` : "The topic"}
+        <span aria-hidden>{open ? "▴" : "▾"}</span>
+      </button>
+      <div className="ts-body">
+        <p className="st-tap">
+          Drag a verse onto a point, or use +. <Link to={topicUrl(study.topic ?? "")}>The topic page</Link>
+        </p>
+        {topic.isLoading && <div className="st-skel" aria-label="Loading the topic" />}
+        {d?.verses.slice(0, limit).map((v) => {
+          const card: NewCard = { kind: "verse", ref: v.osis };
+          const label = refLabel(v.osis);
+          return (
+            <div key={v.osis} className="ts-row">
+              <Grip src={{ card }} label={label} />
+              <div className="ts-main">
+                <button className="sb-ref" onClick={() => verse.onSelect(v.osis)}>
+                  {label}
+                </button>
+                <span className="ts-text">{v.text}</span>
+              </div>
+              <AddUnder study={study} card={card} label={label} />
+            </div>
+          );
+        })}
+        {d && d.verses.length > limit && (
+          <button className="link-btn" onClick={() => setLimit(limit + 60)}>
+            Show more verses
+          </button>
+        )}
+        {early.length > 0 && <h3 className="ts-head">Early Christian writers</h3>}
+        {early.map((f) => {
+          const sm = f.sample!;
+          const title = `${f.name}, ${sm.work_title}${sm.cite ? ` ${sm.cite}` : ""}`;
+          const card: NewCard = { kind: "quote", ref: `/library/${sm.edition_id}/${sm.section_ord}`, title, text: sm.snippet!, osis: sm.osis };
+          return (
+            <div key={f.id} className="ts-row">
+              <Grip src={{ card }} label={f.name} />
+              <div className="ts-main">
+                <strong className="ts-who">
+                  {f.name} <span className="muted">{formatYear(f.year)}</span>
+                </strong>
+                <span className="ts-text">“{sm.snippet!.length > 200 ? `${sm.snippet!.slice(0, 200)}…` : sm.snippet}”</span>
+              </div>
+              <AddUnder study={study} card={card} label={f.name} />
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+/** "+": choose the point to put this under. */
+function AddUnder({ study, card, label }: { study: Study; card: NewCard; label: string }) {
+  return (
+    <MiniMenu label={`Add ${label} to a point`} icon="+" className="ts-add">
+      {(close) => (
+        <>
+          <span className="mm-head">Add under</span>
+          {study.points.map((p) => (
+            <button
+              key={p.id}
+              role="menuitem"
+              onClick={() => {
+                close();
+                toast(studies.addCard(study.id, p.id, card) ? `Added to ${p.title}` : `Already in ${p.title}`);
+              }}
+            >
+              {p.title || "Untitled point"}
+            </button>
+          ))}
+        </>
+      )}
+    </MiniMenu>
   );
 }
 
@@ -179,33 +359,43 @@ function Marked({ text, note, ed, spot }: { text: string; note: Note | undefined
   return <>{parts}</>;
 }
 
-// ----------------------------------------------------------------------------- one step
+// ----------------------------------------------------------------------------- one step of the walk through
 
-function StepView({ study, step, index, total, g, spot, onSpot, go }: { study: Study; step: StepDef; index: number; total: number; g: PassageGuide | undefined; spot: string | null; onSpot: (w: string | null) => void; go: (i: number) => void }) {
+function WalkStep({ study, point, index, total, g, spot, onSpot, go }: { study: Study; point: Point; index: number; total: number; g: PassageGuide | undefined; spot: string | null; onSpot: (w: string | null) => void; go: (i: number) => void }) {
   const last = index === total - 1;
+  const step = stepOf(study, point);
+  const filled = !!(point.note?.trim() || point.cards.length);
   const next = () => {
-    if (!study.done.includes(step.id)) studies.update(study.id, { done: [...study.done, step.id], ...(last ? { finished: new Date().toISOString() } : {}) });
+    if (last && !study.finished) studies.update(study.id, { finished: new Date().toISOString() });
     go(index + 1);
   };
+  const addHere = (c: NewCard) => toast(studies.addCard(study.id, point.id, c) ? `Added to ${point.title}` : `Already in ${point.title}`);
   return (
-    <section className="st-card" aria-labelledby={`st-${step.id}`}>
+    <section className="st-card" aria-labelledby={`st-${point.id}`}>
       <div className="st-card-head">
         <span className="st-num">{index + 1}</span>
         <div>
-          <h2 id={`st-${step.id}`}>{step.title}</h2>
-          <p className="st-lead">{step.lead}</p>
+          <h2 id={`st-${point.id}`}>{point.title || "Untitled point"}</h2>
+          {step && <p className="st-lead">{step.lead}</p>}
         </div>
       </div>
 
-      {g && <Library step={step.id} g={g} study={study} spot={spot} onSpot={onSpot} />}
+      {g && step && (
+        <AddHere.Provider value={addHere}>
+          <Library step={step.id} g={g} study={study} spot={spot} onSpot={onSpot} />
+        </AddHere.Provider>
+      )}
 
-      <label className="st-prompt" htmlFor={`st-a-${step.id}`}>
-        {step.prompt}
+      <label className="st-prompt" htmlFor={`st-a-${point.id}`}>
+        {step?.prompt ?? "Your thoughts on this point"}
       </label>
-      <AnswerBox id={`st-a-${step.id}`} value={study.answers[step.id] ?? ""} placeholder={step.placeholder} onSave={(v) => studies.update(study.id, { answers: { ...study.answers, [step.id]: v } })} />
+      <NoteBox id={`st-a-${point.id}`} value={point.note ?? ""} placeholder={step?.placeholder ?? "What I think…"} onSave={(v) => studies.updatePoint(study.id, point.id, { note: v })} />
 
-      {step.ai.length > 0 && <Helpers study={study} step={step} />}
-      {step.id === "apply" && <GroupQuestions study={study} />}
+      <div className="st-gathered">
+        <PointCards study={study} point={point} />
+      </div>
+
+      {step && step.ai.length > 0 && <Helpers study={study} step={step} point={point} />}
 
       <div className="st-nav">
         {index > 0 ? (
@@ -216,7 +406,7 @@ function StepView({ study, step, index, total, g, spot, onSpot, go }: { study: S
           <span />
         )}
         <span className="st-nav-right">
-          {!study.done.includes(step.id) && !(study.answers[step.id] ?? "").trim() && (
+          {!filled && (
             <button className="link-btn" onClick={() => go(index + 1)}>
               Skip
             </button>
@@ -227,52 +417,6 @@ function StepView({ study, step, index, total, g, spot, onSpot, go }: { study: S
         </span>
       </div>
     </section>
-  );
-}
-
-/** Saves as you type (a moment after you stop), and grows with what you write. */
-function AnswerBox({ id, value, placeholder, onSave }: { id: string; value: string; placeholder: string; onSave: (v: string) => void }) {
-  const [text, setText] = useState(value);
-  const timer = useRef<number | undefined>(undefined);
-  const box = useRef<HTMLTextAreaElement>(null);
-  const [saved, setSaved] = useState(false);
-  useEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.max(96, el.scrollHeight + 2)}px`;
-  }, [text]);
-  // another device changed it while this one is idle
-  useEffect(() => {
-    if (document.activeElement !== box.current) setText(value);
-  }, [value]);
-  const save = (v: string) => {
-    window.clearTimeout(timer.current);
-    if (v !== value) {
-      onSave(v);
-      setSaved(true);
-      window.setTimeout(() => setSaved(false), 1400);
-    }
-  };
-  return (
-    <div className="st-answer">
-      <textarea
-        id={id}
-        ref={box}
-        value={text}
-        placeholder={placeholder}
-        onChange={(e) => {
-          setText(e.target.value);
-          window.clearTimeout(timer.current);
-          const v = e.target.value;
-          timer.current = window.setTimeout(() => save(v), 800);
-        }}
-        onBlur={() => save(text)}
-      />
-      <span className={`st-saved${saved ? " on" : ""}`} aria-live="polite">
-        {saved ? "Saved" : ""}
-      </span>
-    </div>
   );
 }
 
@@ -309,6 +453,16 @@ function Panel({ title, note, children }: { title: string; note?: ReactNode; chi
       </div>
       {children}
     </div>
+  );
+}
+
+/** "+": put this under the step's point. */
+function Plus({ card, label }: { card: NewCard; label: string }) {
+  const add = useContext(AddHere);
+  return (
+    <button className="st-plus" onClick={() => add(card)} aria-label={`Add ${label} to this point`} title="Add to this point">
+      +
+    </button>
   );
 }
 
@@ -354,6 +508,7 @@ function Repeated({ g, spot, onSpot }: { g: PassageGuide; spot: string | null; o
 
 function PeoplePlaces({ g }: { g: PassageGuide }) {
   const verses = g.verses.slice(0, 60);
+  const add = useContext(AddHere);
   const results = useQueries({
     queries: verses.map((v) => ({ queryKey: ["verse-entities", v.osis], queryFn: () => getJson<VerseEntities>(`/api/verse/${v.osis}/entities`), staleTime: Infinity })),
   });
@@ -371,14 +526,24 @@ function PeoplePlaces({ g }: { g: PassageGuide }) {
         {[...people.entries()]
           .sort((a, b) => b[1].n - a[1].n)
           .map(([id, p]) => (
-            <Link key={id} className="st-chip person" to={`/person/${encodeURIComponent(id)}`}>
-              {p.name}
-            </Link>
+            <span key={id} className="st-chip-wrap">
+              <Link className="st-chip person" to={`/person/${encodeURIComponent(id)}`}>
+                {p.name}
+              </Link>
+              <button className="st-chip-add" onClick={() => add({ kind: "person", ref: id, title: p.name })} aria-label={`Add ${p.name} to this point`}>
+                +
+              </button>
+            </span>
           ))}
         {[...places.entries()].map(([id, p]) => (
-          <Link key={id} className="st-chip place" to={`/place/${encodeURIComponent(id)}`}>
-            {p.name}
-          </Link>
+          <span key={id} className="st-chip-wrap">
+            <Link className="st-chip place" to={`/place/${encodeURIComponent(id)}`}>
+              {p.name}
+            </Link>
+            <button className="st-chip-add" onClick={() => add({ kind: "place", ref: id, title: p.name })} aria-label={`Add ${p.name} to this point`}>
+              +
+            </button>
+          </span>
         ))}
       </div>
     </Panel>
@@ -403,11 +568,14 @@ function KeyWords({ g }: { g: PassageGuide }) {
     <Panel title={`Key words in the ${ed === "tagnt" ? "Greek" : "Hebrew"}`} note="Tap for a word study">
       <div className="st-words">
         {words.map((w) => (
-          <button key={w.id} className="st-word" onClick={() => verse.onWord(w.id, w.first)}>
-            <span className={`st-orig ${ed === "tagnt" ? "grc" : "hbo"}`}>{w.lemma}</span>
-            <span className="st-gloss">{w.gloss}</span>
-            <span className="st-count">×{w.n}</span>
-          </button>
+          <span key={w.id} className="st-word-wrap">
+            <button className="st-word" onClick={() => verse.onWord(w.id, w.first)}>
+              <span className={`st-orig ${ed === "tagnt" ? "grc" : "hbo"}`}>{w.lemma}</span>
+              <span className="st-gloss">{w.gloss}</span>
+              <span className="st-count">×{w.n}</span>
+            </button>
+            <Plus card={{ kind: "word", ref: w.id, title: w.lemma, text: w.gloss ?? undefined, osis: w.first }} label={w.lemma} />
+          </span>
         ))}
       </div>
     </Panel>
@@ -421,10 +589,13 @@ function OldTestament({ g }: { g: PassageGuide }) {
   return (
     <Panel title="The Old Testament here">
       {quotes.map((q, i) => (
-        <p key={i} className="st-row">
-          <span className="muted">v. {q.here.split(".")[2]} quotes </span>
-          <Link to={verseUrl(q.other)}>{osisLabel(q.other, books)}</Link>
-          {q.text && <span className="st-quote"> “{q.text.length > 140 ? `${q.text.slice(0, 140)}…` : q.text}”</span>}
+        <p key={i} className="st-row st-row-add">
+          <span>
+            <span className="muted">v. {q.here.split(".")[2]} quotes </span>
+            <Link to={verseUrl(q.other)}>{osisLabel(q.other, books)}</Link>
+            {q.text && <span className="st-quote"> “{q.text.length > 140 ? `${q.text.slice(0, 140)}…` : q.text}”</span>}
+          </span>
+          <Plus card={{ kind: "verse", ref: q.other }} label={osisLabel(q.other, books)} />
         </p>
       ))}
     </Panel>
@@ -438,11 +609,15 @@ function EarlyReaders({ g }: { g: PassageGuide }) {
     <Panel title="Early Christian readers" note={<Link to={passageUrl(g.range.ref)}>All {g.fathers.length}</Link>}>
       {early.map((w) => {
         const x = w.works.find((k) => k.snippet) ?? w.works[0];
+        const title = `${w.name}, ${x?.work_title ?? ""}${x?.cite ? ` ${x.cite}` : ""}`;
         return (
           <div key={w.id} className="st-father">
             <div className="st-father-head">
               <strong>{w.name}</strong>
               <span className="muted">{formatYear(w.year)}</span>
+              {x?.snippet && (
+                <Plus card={{ kind: "quote", ref: x.edition_id && x.section_ord ? `/library/${x.edition_id}/${x.section_ord}` : undefined, title, text: x.snippet, osis: g.range.start }} label={w.name} />
+              )}
             </div>
             {x?.snippet && (
               <p className="st-quote">
@@ -508,11 +683,10 @@ function Carry({ study, g }: { study: Study; g: PassageGuide }) {
 
 // ----------------------------------------------------------------------------- the assistant
 
-function Helpers({ study, step }: { study: Study; step: StepDef }) {
+function Helpers({ study, step, point }: { study: Study; step: StepDef; point: Point }) {
   const [active, setActive] = useState<AiAction | null>(null);
   const [typed, setTyped] = useState("");
   const [asking, setAsking] = useState<{ action: AiAction; question: string } | null>(null);
-  const kept = study.help[step.id];
   return (
     <div className="st-ai">
       <div className="st-ai-row">
@@ -554,9 +728,10 @@ function Helpers({ study, step }: { study: Study; step: StepDef }) {
         <AiAnswer
           key={asking.question}
           study={study}
+          point={point}
           question={asking.question}
           questions={!!asking.action.questions}
-          onKeep={(text) => studies.update(study.id, { help: { ...study.help, [step.id]: kept ? `${kept}\n\n${text}` : text } })}
+          onKeep={(text) => studies.addCard(study.id, point.id, { kind: "note", text, by: "assistant" })}
           onClose={() => {
             setAsking(null);
             setActive(null);
@@ -564,45 +739,8 @@ function Helpers({ study, step }: { study: Study; step: StepDef }) {
           }}
         />
       )}
-      {kept && (
-        <details className="st-kept" open>
-          <summary>Kept from the assistant</summary>
-          <KeptText text={kept} />
-          <button className="link-btn" onClick={() => window.confirm("Remove what you kept from the assistant here?") && studies.update(study.id, { help: { ...study.help, [step.id]: "" } })}>
-            Remove
-          </button>
-        </details>
-      )}
     </div>
   );
-}
-
-function KeptText({ text }: { text: string }) {
-  const books = useMeta().data?.books ?? [];
-  const peek = usePeek();
-  return (
-    <div onClick={peek.onClick}>
-      <Answer text={text} books={books} />
-      {peek.node}
-    </div>
-  );
-}
-
-/** Verse links in answers open in a small box instead of leaving the study. */
-function usePeek() {
-  const navigate = useNavigate();
-  const [target, setTarget] = useState<PeekTarget | null>(null);
-  return {
-    onClick(e: MouseEvent) {
-      const a = (e.target as HTMLElement).closest("a");
-      const href = a?.getAttribute("href");
-      if (!a || !href?.startsWith("/")) return;
-      e.preventDefault();
-      if (peekable(href)) setTarget({ href, rect: a.getBoundingClientRect(), label: a.textContent ?? undefined });
-      else navigate(href);
-    },
-    node: target ? <Peek target={target} onClose={() => setTarget(null)} /> : null,
-  };
 }
 
 const keyRejected = (error: string) => /\b(401|403)\b|invalid.{0,20}key|api key.{0,20}invalid|authenticat|unauthori[sz]ed|incorrect api key/i.test(error);
@@ -611,7 +749,7 @@ function providerLabel() {
   return PRESETS.find((p) => p.id === c.preset)?.label.replace(/\s*\(.*\)$/, "") ?? "Your AI provider";
 }
 
-function AiAnswer({ study, question, questions, onKeep, onClose }: { study: Study; question: string; questions: boolean; onKeep: (t: string) => void; onClose: () => void }) {
+function AiAnswer({ study, point, question, questions, onKeep, onClose }: { study: Study; point: Point; question: string; questions: boolean; onKeep: (t: string) => void; onClose: () => void }) {
   const books = useMeta().data?.books ?? [];
   const [text, setText] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -665,11 +803,7 @@ function AiAnswer({ study, question, questions, onKeep, onClose }: { study: Stud
           <span className="st-pulse" /> Reading the passage…
         </div>
       )}
-      {text && (
-        <div onClick={peek.onClick}>
-          {items.length ? <QuestionPicker study={study} items={items} /> : <Answer text={text} books={books} />}
-        </div>
-      )}
+      {text && <div onClick={peek.onClick}>{items.length ? <QuestionPicker study={study} point={point} items={items} /> : <Answer text={text} books={books} />}</div>}
       {peek.node}
       {error &&
         (keyRejected(error) ? (
@@ -708,66 +842,26 @@ function AiAnswer({ study, question, questions, onKeep, onClose }: { study: Stud
   );
 }
 
-function QuestionPicker({ study, items }: { study: Study; items: string[] }) {
+/** The assistant's questions, each added to the point (as a question card) or taken off again. */
+function QuestionPicker({ study, point, items }: { study: Study; point: Point; items: string[] }) {
   return (
     <ul className="st-qpick">
       {items.map((q) => {
-        const has = study.questions.includes(q);
+        const card = point.cards.find((c) => c.kind === "question" && c.text === q);
         return (
           <li key={q}>
             <span>{q}</span>
             <button
-              className={`st-add${has ? " on" : ""}`}
-              onClick={() => studies.update(study.id, { questions: has ? study.questions.filter((x) => x !== q) : [...study.questions, q] })}
-              aria-label={has ? "Remove from your questions" : "Add to your questions"}
+              className={`st-add${card ? " on" : ""}`}
+              onClick={() => (card ? studies.removeCard(study.id, point.id, card.id) : studies.addCard(study.id, point.id, { kind: "question", text: q }))}
+              aria-label={card ? "Remove from your questions" : "Add to your questions"}
             >
-              {has ? "✓" : "+"}
+              {card ? "✓" : "+"}
             </button>
           </li>
         );
       })}
     </ul>
-  );
-}
-
-function GroupQuestions({ study }: { study: Study }) {
-  const [draft, setDraft] = useState("");
-  const add = () => {
-    const q = draft.trim();
-    if (q && !study.questions.includes(q)) studies.update(study.id, { questions: [...study.questions, q] });
-    setDraft("");
-  };
-  return (
-    <div className="st-lib st-group">
-      <div className="st-lib-head">
-        <span>Questions for a group</span>
-        <span className="st-lib-note">Optional, for leading a study</span>
-      </div>
-      {study.questions.length > 0 && (
-        <ol className="st-qlist">
-          {study.questions.map((q, i) => (
-            <li key={q}>
-              <span>{q}</span>
-              <button className="link-btn" aria-label="Remove" onClick={() => studies.update(study.id, { questions: study.questions.filter((_, j) => j !== i) })}>
-                ✕
-              </button>
-            </li>
-          ))}
-        </ol>
-      )}
-      <form
-        className="st-qadd"
-        onSubmit={(e) => {
-          e.preventDefault();
-          add();
-        }}
-      >
-        <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Write a question…" />
-        <button className="btn" disabled={!draft.trim()}>
-          Add
-        </button>
-      </form>
-    </div>
   );
 }
 
@@ -781,20 +875,13 @@ function Spark() {
 
 // ----------------------------------------------------------------------------- the end: review, handout
 
-function Finished({ study, g }: { study: Study; g: PassageGuide | undefined }) {
+function Finished({ study, g, print }: { study: Study; g: PassageGuide | undefined; print: () => void }) {
   const books = useMeta().data?.books ?? [];
-  const navigate = useNavigate();
+  const refLabel = useRefLabel();
   const [review, setReview] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const m = METHODS[study.method];
-  const written = m.steps.filter((s) => study.answers[s.id]?.trim() || study.help[s.id]?.trim());
-  const label = (o: string) => osisLabel(o, books);
-
-  const print = () => {
-    document.body.classList.add("printing-study");
-    window.addEventListener("afterprint", () => document.body.classList.remove("printing-study"), { once: true });
-    window.print();
-  };
+  const written = study.points.filter((p) => p.note?.trim() || p.cards.length);
+  const questions = allQuestions(study);
+  const last = study.points[study.points.length - 1];
 
   return (
     <section className="st-card st-done">
@@ -805,65 +892,54 @@ function Finished({ study, g }: { study: Study; g: PassageGuide | undefined }) {
         <div>
           <h2>{study.finished ? "Study complete" : "Your study so far"}</h2>
           <p className="st-lead">
-            {written.length ? `${written.length} of ${m.steps.length} steps written` : "Nothing written yet"}
-            {study.questions.length ? ` · ${study.questions.length} question${study.questions.length === 1 ? "" : "s"} for a group` : ""}
+            {written.length ? `${written.length} of ${study.points.length} points with something in them` : "Nothing written yet"}
+            {questions.length ? ` · ${questions.length} question${questions.length === 1 ? "" : "s"} for a group` : ""}
           </p>
         </div>
       </div>
 
-      {written.length > 0 && (
+      {written.length > 0 && last && (
         <div className="st-ai st-review">
           {!review ? (
             <button className="st-ai-btn big" onClick={() => setReview(true)}>
               <Spark /> Look over my study with the assistant
             </button>
           ) : (
-            <AiAnswer study={study} question={reviewQuestion(study)} questions={false} onKeep={(t) => studies.update(study.id, { help: { ...study.help, review: t } })} onClose={() => setReview(false)} />
+            <AiAnswer
+              study={study}
+              point={last}
+              question={reviewQuestion(study, refLabel)}
+              questions={false}
+              onKeep={(t) => studies.addCard(study.id, last.id, { kind: "note", text: t, by: "assistant" })}
+              onClose={() => setReview(false)}
+            />
           )}
         </div>
       )}
 
       <div className="st-summary">
-        {m.steps.map((s) => {
-          const a = study.answers[s.id]?.trim();
-          const h = study.help[s.id]?.trim();
-          const carry = s.id === "carry" && study.carry;
-          if (!a && !h && !carry) return null;
+        {study.points.map((p) => {
+          const carry = p.step === "carry" && study.carry;
+          if (!p.note?.trim() && !p.cards.length && !carry) return null;
           return (
-            <div key={s.id} className="st-sum">
-              <h3>{s.title}</h3>
+            <div key={p.id} className="st-sum">
+              <h3>{p.title}</h3>
               {carry && (
                 <p className="st-sum-verse">
-                  <Link to={verseUrl(study.carry!)}>{label(study.carry!)}</Link> {g?.verses.find((v) => v.osis === study.carry)?.text}
+                  <Link to={verseUrl(study.carry!)}>{osisLabel(study.carry!, books)}</Link> {g?.verses.find((v) => v.osis === study.carry)?.text}
                 </p>
               )}
-              {a && <p className="st-sum-a">{a}</p>}
-              {h && (
-                <div className="st-sum-help">
-                  <KeptText text={h} />
+              {p.note?.trim() && <p className="st-sum-a">{p.note}</p>}
+              {p.cards.length > 0 && (
+                <div className="st-sum-cards">
+                  {p.cards.map((c) => (
+                    <StillCard key={c.id} study={study} point={p} card={c} />
+                  ))}
                 </div>
               )}
             </div>
           );
         })}
-        {study.help.review && (
-          <div className="st-sum">
-            <h3>The assistant's look over it</h3>
-            <div className="st-sum-help">
-              <KeptText text={study.help.review} />
-            </div>
-          </div>
-        )}
-        {study.questions.length > 0 && (
-          <div className="st-sum">
-            <h3>Questions for a group</h3>
-            <ol className="st-qlist plain">
-              {study.questions.map((q) => (
-                <li key={q}>{q}</li>
-              ))}
-            </ol>
-          </div>
-        )}
       </div>
 
       <div className="st-nav">
@@ -871,61 +947,49 @@ function Finished({ study, g }: { study: Study; g: PassageGuide | undefined }) {
           <button className="btn" onClick={print}>
             Print
           </button>
-          <button
-            className="btn"
-            onClick={() =>
-              void copyText(studyText(study, label)).then((ok) => {
-                setCopied(ok);
-                window.setTimeout(() => setCopied(false), 1600);
-              })
-            }
-          >
-            {copied ? "✓ Copied" : "Copy as text"}
-          </button>
         </span>
         <span className="st-nav-right">
-          <button
-            className="link-btn danger"
-            onClick={() => {
-              if (!window.confirm(`Delete your study of ${study.label}?`)) return;
-              studies.remove(study.id);
-              navigate("/notes#studies");
-            }}
-          >
-            Delete
+          <button className="btn" onClick={() => studies.update(study.id, { view: "board" })}>
+            Open the board
           </button>
-          <Link className="btn primary" to={verseUrl(g?.range.start ?? study.ref.split("-")[0]!)}>
-            Back to reading
-          </Link>
+          {study.ref && (
+            <Link className="btn primary" to={verseUrl(g?.range.start ?? study.ref.split("-")[0]!)}>
+              Back to reading
+            </Link>
+          )}
         </span>
       </div>
-
-      <Handout study={study} g={g} />
     </section>
   );
 }
 
 /** Printed: the passage, the questions with room to write, and (for the leader) the notes. Hidden on screen. */
 function Handout({ study, g }: { study: Study; g: PassageGuide | undefined }) {
-  const m = METHODS[study.method];
+  const refLabel = useRefLabel();
+  const questions = allQuestions(study);
+  const noted = study.points.filter((p) => p.note?.trim() || p.cards.some((c) => c.kind !== "question"));
   return (
     <div className="st-print" aria-hidden>
       <h1>{study.label}</h1>
       {study.title && <p className="st-print-sub">{study.title}</p>}
-      <p className="st-print-text">
-        {g?.verses.map((v) => (
-          <span key={v.vkey}>
-            <sup>{v.verse}</sup>
-            {v.text}{" "}
-          </span>
-        ))}
-      </p>
-      {g && <p className="st-print-ed">{g.edition.abbrev ?? g.edition.id}</p>}
-      {study.questions.length > 0 && (
+      {g && (
+        <>
+          <p className="st-print-text">
+            {g.verses.map((v) => (
+              <span key={v.vkey}>
+                <sup>{v.verse}</sup>
+                {v.text}{" "}
+              </span>
+            ))}
+          </p>
+          <p className="st-print-ed">{g.edition.abbrev ?? g.edition.id}</p>
+        </>
+      )}
+      {questions.length > 0 && (
         <>
           <h2>Questions</h2>
           <ol>
-            {study.questions.map((q) => (
+            {questions.map((q) => (
               <li key={q}>
                 {q}
                 <div className="st-print-lines" />
@@ -934,17 +998,22 @@ function Handout({ study, g }: { study: Study; g: PassageGuide | undefined }) {
           </ol>
         </>
       )}
-      {m.steps.some((s) => study.answers[s.id]?.trim()) && (
+      {noted.length > 0 && (
         <>
           <h2>My notes</h2>
-          {m.steps.map((s) =>
-            study.answers[s.id]?.trim() ? (
-              <div key={s.id}>
-                <h3>{s.title}</h3>
-                <p>{study.answers[s.id]}</p>
-              </div>
-            ) : null,
-          )}
+          {noted.map((p) => (
+            <div key={p.id}>
+              <h3>{p.title}</h3>
+              {p.note?.trim() && <p>{p.note}</p>}
+              <ul>
+                {p.cards
+                  .filter((c) => c.kind !== "question")
+                  .map((c) => (
+                    <li key={c.id}>{c.kind === "verse" && c.ref ? refLabel(c.ref) : c.kind === "quote" ? `“${c.text}” (${c.title ?? ""})` : c.kind === "note" ? c.text : c.title ?? c.ref}</li>
+                  ))}
+              </ul>
+            </div>
+          ))}
         </>
       )}
       <p className="st-print-foot">Testimonia · testimonia.web.app</p>

@@ -52,6 +52,7 @@ import { TabBar } from "./components/TabBar";
 import { startSync, useSync } from "./sync";
 import { MapHost } from "./components/MapHost";
 import { TourPlayer } from "./components/TourPlayer";
+import { Toaster } from "./components/Toast";
 import { TimelineLab } from "./pages/TimelineLab";
 const LandingPage = lazy(() => import("./pages/LandingPage"));
 const HomePage = lazy(() => import("./pages/HomePage"));
@@ -148,6 +149,7 @@ function App() {
       <ErrorBoundary>
         <TourPlayer />
       </ErrorBoundary>
+      <Toaster />
       <TabBar />
     </div>
   );

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useBackClose } from "../backClose";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMeta, useSection, useTimeline, useToc } from "../api";
+import { SelectionToStudy } from "../components/AddToStudy";
 import { Html } from "../components/Html";
 import { Splitter } from "../components/Splitter";
 import { useSettings } from "../settings";
@@ -126,6 +127,15 @@ export function WorkPage() {
                 </p>
               )}
               <Html html={withoutRepeatedTitle(sec.data.section.html, sec.data.section.title)} footnotes idPrefix={`s${n}`} />
+              <SelectionToStudy
+                root={text}
+                card={(words) => ({
+                  kind: "quote",
+                  ref: `${base}/${n}`,
+                  title: [e?.author, `${e?.title ?? ""}${sec.data.section.cite && sec.data.section.cite !== "1" ? ` ${sec.data.section.cite}` : ""}`].filter(Boolean).join(", "),
+                  text: words,
+                })}
+              />
               <div className="pager">
                 <button className="chip" disabled={!sec.data.prev} onClick={() => sec.data.prev && navigate(`${base}/${sec.data.prev}`)}>
                   ‹ Previous

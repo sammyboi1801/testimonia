@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useWord } from "../api";
 import { osisLabel, verseUrl } from "../lib";
 import type { Book } from "../types";
+import { AddToStudy } from "./AddToStudy";
 import { Html } from "./Html";
 import { Speak } from "./Speak";
 import { WordChart } from "./WordChart";
@@ -29,6 +30,7 @@ export function WordStudy({ strong, books, onBack, onWord }: { strong: string; b
         </span>
         {data.lemma?.lemma && <Speak text={data.lemma.lemma} lang={hebrew ? "hbo" : "grc"} />}
         <span className="tag">{strong}</span>
+        <AddToStudy className="ws-add" card={() => ({ kind: "word", ref: strong, title: data.lemma?.lemma ?? undefined, text: data.brief?.short ?? data.lemma?.gloss ?? undefined })} />
       </div>
       {/* how to say it, and what kind of word it is */}
       <div className="ws-line">
